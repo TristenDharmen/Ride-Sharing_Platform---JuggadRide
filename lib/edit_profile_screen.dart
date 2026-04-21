@@ -4,6 +4,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+
+import 'home_screen.dart';
 
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key});
@@ -17,183 +20,364 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   final _firestore = FirebaseFirestore.instance;
   final _storage = FirebaseStorage.instance;
 
+  // Controllers
   final nameController = TextEditingController();
+  final emailController = TextEditingController();
   final ageController = TextEditingController();
+  final addressController = TextEditingController();
+  final stateController = TextEditingController();
+  final countryController = TextEditingController();
+  final aadhaarController = TextEditingController();
   final vehicleController = TextEditingController();
   final licenseController = TextEditingController();
 
   String? selectedGender;
-  File? _imageFile;
-  String? _existingImageUrl;
-  bool isLoading = true;
+  String selectedRole = 'rider';
+
+  File? _profileImage;
+  String? profileImageUrl;
+
+  bool aadhaarVerified = false;
+  bool licenseVerified = false;
+  bool isLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _loadUserData();
+    _loadProfile();
   }
 
-  Future<void> _loadUserData() async {
+  // ---------------- LOAD PROFILE ----------------
+  Future<void> _loadProfile() async {
     final user = _auth.currentUser;
     if (user == null) return;
 
-    final snapshot = await _firestore.collection('users').doc(user.uid).get();
-    if (snapshot.exists) {
-      final data = snapshot.data()!;
-      nameController.text = data['name'] ?? '';
-      ageController.text = data['age'] ?? '';
-      vehicleController.text = data['vehicle'] ?? '';
-      licenseController.text = data['license'] ?? '';
-      selectedGender = data['gender'];
-      _existingImageUrl = data['photoUrl'];
-    }
+    final doc = await _firestore.collection('users').doc(user.uid).get();
+    if (!doc.exists) return;
 
-    setState(() => isLoading = false);
+    final d = doc.data()!;
+    setState(() {
+      nameController.text = d['name'] ?? '';
+      emailController.text = d['email'] ?? '';
+      ageController.text = d['age']?.toString() ?? '';
+      addressController.text = d['address'] ?? '';
+      stateController.text = d['state'] ?? '';
+      countryController.text = d['country'] ?? '';
+      aadhaarController.text = d['aadhaarNumber'] ?? '';
+      vehicleController.text = d['vehicleNumber'] ?? '';
+      licenseController.text = d['licenseNumber'] ?? '';
+
+      selectedGender = d['gender'];
+      selectedRole = d['role'] ?? 'rider';
+
+      aadhaarVerified = d['aadhaarVerified'] == true;
+      licenseVerified = d['licenseVerified'] == true;
+      profileImageUrl = d['profileImageUrl'];
+    });
   }
 
-  Future<void> _pickImage() async {
-    final picked = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (picked != null) {
-      setState(() => _imageFile = File(picked.path));
+  // ---------------- PICK IMAGE ----------------
+  Future<File?> _pickImage() async {
+    final picked = await ImagePicker().pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 60,
+    );
+    return picked == null ? null : File(picked.path);
+  }
+
+  // ---------------- PROFILE PHOTO ----------------
+  Future<void> _updateProfilePhoto() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    final file = await _pickImage();
+    if (file == null) return;
+
+    setState(() => isLoading = true);
+
+    try {
+      final ref = _storage.ref().child('profile_photos/${user.uid}.jpg');
+      await ref.putFile(file);
+      final url = await ref.getDownloadURL();
+
+      await _firestore.collection('users').doc(user.uid).set({
+        'profileImageUrl': url,
+      }, SetOptions(merge: true));
+
+      setState(() {
+        _profileImage = file;
+        profileImageUrl = url;
+      });
+    } catch (_) {
+      _showError('Profile photo upload failed');
+    } finally {
+      setState(() => isLoading = false);
     }
   }
 
+  // ---------------- AADHAAR ----------------
+  Future<void> _uploadAadhaar() async {
+    if (aadhaarVerified) {
+      _showError('Aadhaar already verified');
+      return;
+    }
+
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    final file = await _pickImage();
+    if (file == null) return;
+
+    setState(() => isLoading = true);
+
+    try {
+      final recognizer = TextRecognizer();
+      final result = await recognizer.processImage(
+        InputImage.fromFile(file),
+      );
+      recognizer.close();
+
+      final text = result.text.replaceAll(' ', '');
+      final match = RegExp(r'\b\d{12}\b').firstMatch(text);
+      if (match == null) {
+        _showError('Aadhaar number not detected');
+        return;
+      }
+
+      aadhaarController.text = match.group(0)!;
+
+      final ref = _storage.ref().child('aadhaar/${user.uid}.jpg');
+      await ref.putFile(file);
+      final url = await ref.getDownloadURL();
+
+      await _firestore.collection('users').doc(user.uid).set({
+        'aadhaarNumber': aadhaarController.text.trim(),
+        'aadhaarImageUrl': url,
+        'aadhaarVerified': true,
+      }, SetOptions(merge: true));
+
+      setState(() => aadhaarVerified = true);
+    } catch (_) {
+      _showError('Aadhaar upload failed');
+    } finally {
+      setState(() => isLoading = false);
+    }
+  }
+
+  // ---------------- LICENSE ----------------
+  Future<void> _uploadLicense() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    final file = await _pickImage();
+    if (file == null) return;
+
+    setState(() => isLoading = true);
+
+    try {
+      final recognizer = TextRecognizer();
+      final result = await recognizer.processImage(
+        InputImage.fromFile(file),
+      );
+      recognizer.close();
+
+      final text = result.text.replaceAll(' ', '');
+      final match = RegExp(r'[A-Z]{2}[0-9]{13}').firstMatch(text);
+      if (match != null) {
+        licenseController.text = match.group(0)!;
+      }
+
+      final ref = _storage.ref().child('license/${user.uid}.jpg');
+      await ref.putFile(file);
+      final url = await ref.getDownloadURL();
+
+      await _firestore.collection('users').doc(user.uid).set({
+        'licenseNumber': licenseController.text.trim(),
+        'licenseImageUrl': url,
+        'licenseVerified': true,
+      }, SetOptions(merge: true));
+
+      setState(() => licenseVerified = true);
+    } catch (_) {
+      _showError('License upload failed');
+    } finally {
+      setState(() => isLoading = false);
+    }
+  }
+
+  // ---------------- SAVE ----------------
   Future<void> _saveChanges() async {
     final user = _auth.currentUser;
     if (user == null) return;
 
     setState(() => isLoading = true);
 
-    String? imageUrl = _existingImageUrl;
+    try {
+      await _firestore.collection('users').doc(user.uid).set({
+        'name': nameController.text.trim(),
+        'email': emailController.text.trim(),
+        'age': int.tryParse(ageController.text),
+        'address': addressController.text.trim(),
+        'state': stateController.text.trim(),
+        'country': countryController.text.trim(),
+        'gender': selectedGender,
+        'role': selectedRole,
+        'vehicleNumber':
+        selectedRole == 'driver' ? vehicleController.text.trim() : null,
+        'profileComplete': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
 
-    // Upload new image if changed
-    if (_imageFile != null) {
-      final ref = _storage.ref().child('profile_pics').child('${user.uid}.jpg');
-      await ref.putFile(_imageFile!);
-      imageUrl = await ref.getDownloadURL();
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const HomeScreen()),
+      );
+    } catch (_) {
+      _showError('Failed to save profile');
+    } finally {
+      setState(() => isLoading = false);
     }
-
-    await _firestore.collection('users').doc(user.uid).update({
-      'name': nameController.text.trim(),
-      'age': ageController.text.trim(),
-      'gender': selectedGender,
-      'vehicle': vehicleController.text.trim(),
-      'license': licenseController.text.trim(),
-      'photoUrl': imageUrl ?? '',
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-
-    setState(() => isLoading = false);
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("Profile updated successfully ✅")),
-    );
-
-    Navigator.pop(context);
   }
 
+  // ---------------- UI ----------------
   @override
   Widget build(BuildContext context) {
-    if (isLoading) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator(color: Colors.teal)),
-      );
-    }
-
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Edit Profile"),
-        backgroundColor: Colors.teal,
+        title: const Text('Edit Profile'),
+        backgroundColor: Colors.black,
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            GestureDetector(
-              onTap: _pickImage,
-              child: CircleAvatar(
-                radius: 55,
-                backgroundColor: Colors.grey[300],
-                backgroundImage: _imageFile != null
-                    ? FileImage(_imageFile!)
-                    : (_existingImageUrl != null && _existingImageUrl!.isNotEmpty)
-                    ? NetworkImage(_existingImageUrl!) as ImageProvider
-                    : null,
-                child: _imageFile == null && (_existingImageUrl == null || _existingImageUrl!.isEmpty)
-                    ? const Icon(Icons.camera_alt, size: 35, color: Colors.white)
-                    : null,
-              ),
-            ),
-            const SizedBox(height: 25),
+        child: Form(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
 
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(
-                labelText: 'Full Name',
-                border: OutlineInputBorder(),
+              // PROFILE PHOTO
+              Center(
+                child: GestureDetector(
+                  onTap: isLoading ? null : _updateProfilePhoto,
+                  child: CircleAvatar(
+                    radius: 50,
+                    backgroundImage: _profileImage != null
+                        ? FileImage(_profileImage!)
+                        : (profileImageUrl != null
+                        ? NetworkImage(profileImageUrl!)
+                        : null) as ImageProvider?,
+                    child: profileImageUrl == null && _profileImage == null
+                        ? const Icon(Icons.camera_alt, size: 36)
+                        : null,
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 15),
 
-            TextField(
-              controller: ageController,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Age',
-                border: OutlineInputBorder(),
+              const SizedBox(height: 25),
+
+              _field(nameController, 'Full Name'),
+              _field(emailController, 'Email'),
+              _field(ageController, 'Age', TextInputType.number),
+              _field(addressController, 'Address'),
+              _field(stateController, 'State'),
+              _field(countryController, 'Country'),
+
+              const SizedBox(height: 12),
+
+              DropdownButtonFormField<String>(
+                value: selectedGender,
+                decoration: const InputDecoration(
+                  labelText: 'Gender',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'Male', child: Text('Male')),
+                  DropdownMenuItem(value: 'Female', child: Text('Female')),
+                  DropdownMenuItem(value: 'Other', child: Text('Other')),
+                ],
+                onChanged: (v) => setState(() => selectedGender = v),
               ),
-            ),
-            const SizedBox(height: 15),
 
-            DropdownButtonFormField<String>(
-              value: selectedGender,
-              items: const [
-                DropdownMenuItem(value: 'Male', child: Text('Male')),
-                DropdownMenuItem(value: 'Female', child: Text('Female')),
-                DropdownMenuItem(value: 'Other', child: Text('Other')),
+              const SizedBox(height: 12),
+
+              DropdownButtonFormField<String>(
+                value: selectedRole,
+                decoration: const InputDecoration(
+                  labelText: 'Role',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'rider', child: Text('Rider')),
+                  DropdownMenuItem(value: 'driver', child: Text('Driver')),
+                ],
+                onChanged: (v) => setState(() => selectedRole = v!),
+              ),
+
+              const SizedBox(height: 16),
+
+              _field(aadhaarController, 'Aadhaar Number', TextInputType.number),
+
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Upload Aadhaar Card'),
+                trailing: ElevatedButton(
+                  onPressed: isLoading ? null : _uploadAadhaar,
+                  child: const Text('Upload'),
+                ),
+              ),
+
+              if (selectedRole == 'driver') ...[
+                const SizedBox(height: 12),
+                _field(vehicleController, 'Vehicle Number'),
+                _field(licenseController, 'License Number'),
+
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Upload Driving License'),
+                  trailing: ElevatedButton(
+                    onPressed: isLoading ? null : _uploadLicense,
+                    child: const Text('Upload'),
+                  ),
+                ),
               ],
-              onChanged: (val) => setState(() => selectedGender = val),
-              decoration: const InputDecoration(
-                labelText: 'Gender',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 15),
 
-            TextField(
-              controller: vehicleController,
-              decoration: const InputDecoration(
-                labelText: 'Vehicle Type / Model',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 15),
+              const SizedBox(height: 30),
 
-            TextField(
-              controller: licenseController,
-              decoration: const InputDecoration(
-                labelText: 'License Number',
-                border: OutlineInputBorder(),
+              SizedBox(
+                height: 50,
+                child: ElevatedButton(
+                  onPressed: isLoading ? null : _saveChanges,
+                  child: isLoading
+                      ? const CircularProgressIndicator(color: Colors.white)
+                      : const Text('Save & Continue'),
+                ),
               ),
-            ),
-            const SizedBox(height: 25),
+            ],
+          ),
+        ),
+      ),
 
-            ElevatedButton(
-              onPressed: isLoading ? null : _saveChanges,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.teal,
-                padding: const EdgeInsets.symmetric(horizontal: 60, vertical: 15),
-              ),
-              child: isLoading
-                  ? const CircularProgressIndicator(color: Colors.white)
-                  : const Text(
-                'Save Changes',
-                style: TextStyle(fontSize: 18),
-              ),
-            ),
-          ],
+    );
+  }
+
+  Widget _field(TextEditingController c, String label,
+      [TextInputType type = TextInputType.text]) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: TextField(
+        controller: c,
+        keyboardType: type,
+        decoration: InputDecoration(
+          labelText: label,
+          border: const OutlineInputBorder(),
         ),
       ),
     );
+  }
+
+
+  void _showError(String msg) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(msg)));
   }
 }

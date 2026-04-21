@@ -14,126 +14,184 @@ class ChatListScreen extends StatelessWidget {
     final String? uidNullable = FirebaseAuth.instance.currentUser?.uid;
 
     if (uidNullable == null) {
-      // Return a normal (non-const) scaffold to avoid const/type issues
       return Scaffold(
-        appBar: AppBar(title: const Text('Chats'), backgroundColor: Colors.teal),
-        body: const Center(child: Text('Please log in to view chats')),
+        appBar: AppBar(title: const Text('Chats')),
+        body: const Center(child: Text('Please login')),
       );
     }
 
     final String myUid = uidNullable;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Chats'), backgroundColor: Colors.teal),
+      appBar: AppBar(
+        title: const Text(
+          'Chats',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        centerTitle: true,
+      ),
+
       body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
         stream: service.myChatsStream(),
         builder: (context, snap) {
           if (snap.hasError) {
             return Center(child: Text('Error: ${snap.error}'));
           }
+
           if (!snap.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
 
           final docs = snap.data!.docs;
+
           if (docs.isEmpty) {
-            return const Center(child: Text('No conversations yet'));
+            return const Center(
+              child: Text(
+                'No chats yet',
+                style: TextStyle(fontSize: 16, color: Colors.grey),
+              ),
+            );
           }
 
           return ListView.separated(
             itemCount: docs.length,
             separatorBuilder: (_, __) => const Divider(height: 1),
+
             itemBuilder: (context, index) {
-              final d = docs[index].data();
+              final data = docs[index].data();
 
-              final chatId = (d['chatId'] as String?) ?? docs[index].id;
+              final chatId =
+                  data['chatId'] ?? docs[index].id;
 
-              // participants (defensive)
-              final List<String> participants = <String>[];
-              if (d['participants'] is List) {
-                try {
-                  participants.addAll(List<String>.from(d['participants']));
-                } catch (_) {}
-              }
+              final participants =
+              List<String>.from(data['participants'] ?? []);
 
-              // participant names map
-              final Map<String, dynamic> names =
-              (d['participantNames'] is Map) ? Map<String, dynamic>.from(d['participantNames']) : {};
+              final names =
+              Map<String, dynamic>.from(
+                  data['participantNames'] ?? {});
 
-              final String lastMessage = (d['lastMessage'] as String?) ?? '';
-              final Timestamp? lastUpdatedTs = d['lastUpdated'] as Timestamp?;
-              final DateTime? lastUpdated = lastUpdatedTs?.toDate();
+              final lastMessage =
+                  data['lastMessage'] ?? '';
 
-              final Map<String, dynamic> unreadCounts =
-              (d['unreadCounts'] is Map) ? Map<String, dynamic>.from(d['unreadCounts']) : {};
+              final Timestamp? ts =
+              data['lastUpdated'];
 
-              final otherId = participants.firstWhere((p) => p != myUid, orElse: () => '');
-              final otherName = (names[otherId] as String?) ?? 'Rider';
+              final lastTime =
+              ts?.toDate();
 
-              final int unreadForMe = (unreadCounts[myUid] is int) ? (unreadCounts[myUid] as int) : 0;
+              final unreadCounts =
+              Map<String, dynamic>.from(
+                  data['unreadCounts'] ?? {});
+
+              final otherId = participants.firstWhere(
+                    (p) => p != myUid,
+                orElse: () => '',
+              );
+
+              /// ✅ NAME FIX (NO LOADING ISSUE)
+              final otherName =
+                  names[otherId] ??
+                      "User";
+
+              final unread =
+                  unreadCounts[myUid] ?? 0;
 
               return ListTile(
+                contentPadding:
+                const EdgeInsets.symmetric(
+                    horizontal: 16, vertical: 6),
+
                 leading: Stack(
-                  clipBehavior: Clip.none,
                   children: [
-                    const CircleAvatar(child: Icon(Icons.person)),
-                    if (unreadForMe > 0)
+                    const CircleAvatar(
+                      radius: 24,
+                      backgroundColor: Colors.black,
+                      child: Icon(Icons.person,
+                          color: Colors.white),
+                    ),
+
+                    if (unread > 0)
                       Positioned(
-                        right: -6,
-                        top: -6,
+                        right: -2,
+                        top: -2,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          padding:
+                          const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2),
                           decoration: BoxDecoration(
                             color: Colors.red,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Colors.white, width: 1.5),
+                            borderRadius:
+                            BorderRadius.circular(12),
                           ),
-                          constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
-                          child: Center(
-                            child: Text(
-                              unreadForMe > 99 ? '99+' : unreadForMe.toString(),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                              ),
+                          child: Text(
+                            unread > 99
+                                ? '99+'
+                                : unread.toString(),
+                            style:
+                            const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight:
+                              FontWeight.bold,
                             ),
                           ),
                         ),
                       ),
                   ],
                 ),
-                title: Text(otherName),
+
+                title: Text(
+                  otherName,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w600),
+                ),
+
                 subtitle: Text(
-                  lastMessage.isNotEmpty ? lastMessage : 'Say hi!',
+                  lastMessage.isNotEmpty
+                      ? lastMessage
+                      : 'Say hi 👋',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                  style:
+                  const TextStyle(color: Colors.grey),
                 ),
+
                 trailing: Column(
-                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment:
+                  MainAxisAlignment.center,
                   children: [
-                    if (lastUpdated != null)
+                    if (lastTime != null)
                       Text(
-                        _formatTimeAgo(lastUpdated),
-                        style: const TextStyle(fontSize: 11, color: Colors.grey),
+                        _formatTime(lastTime),
+                        style:
+                        const TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey,
+                        ),
                       ),
-                    const SizedBox(height: 6),
-                    IconButton(
-                      icon: const Icon(Icons.chevron_right),
-                      onPressed: () async {
-                        try {
-                          await service.markChatRead(chatId);
-                        } catch (_) {}
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => ChatScreen(chatId: chatId, otherId: otherId, otherName: otherName),
-                          ),
-                        );
-                      },
+                    const SizedBox(height: 4),
+                    const Icon(
+                      Icons.chevron_right,
+                      color: Colors.grey,
                     ),
                   ],
                 ),
+
+                onTap: () async {
+                  await service.markChatRead(chatId);
+
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => ChatScreen(
+                        chatId: chatId,
+                        otherId: otherId,
+                        otherName: otherName,
+                      ),
+                    ),
+                  );
+                },
               );
             },
           );
@@ -142,11 +200,14 @@ class ChatListScreen extends StatelessWidget {
     );
   }
 
-  String _formatTimeAgo(DateTime dt) {
-    final diff = DateTime.now().difference(dt);
+  /// 🕒 TIME FORMAT
+  String _formatTime(DateTime dt) {
+    final now = DateTime.now();
+    final diff = now.difference(dt);
+
     if (diff.inMinutes < 1) return 'now';
     if (diff.inMinutes < 60) return '${diff.inMinutes}m';
     if (diff.inHours < 24) return '${diff.inHours}h';
-    return '${dt.day}/${dt.month}/${dt.year}';
+    return '${dt.day}/${dt.month}';
   }
 }

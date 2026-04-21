@@ -34,21 +34,24 @@ class _MapPickerState extends State<MapPicker> {
   String _address = "";
   bool _loadingAddress = false;
 
-  static const LatLng fallbackPos = LatLng(26.745, 94.216); // Assam fallback
+  static const LatLng fallbackPos = LatLng(26.745, 94.216);
 
   @override
   void initState() {
     super.initState();
     _picked = widget.initialPosition;
-    if (_picked != null) _reverseGeocode(_picked!);
+    if (_picked != null) {
+      _reverseGeocode(_picked!);
+    }
   }
 
-  // ---------------------- LOCATION FETCH ----------------------
+  // ---------------- LOCATION ----------------
 
   Future<LatLng> _getCurrentPos() async {
     try {
-      bool enabled = await Geolocator.isLocationServiceEnabled();
-      if (!enabled) return fallbackPos;
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        return fallbackPos;
+      }
 
       LocationPermission p = await Geolocator.checkPermission();
       if (p == LocationPermission.denied) {
@@ -67,17 +70,22 @@ class _MapPickerState extends State<MapPicker> {
     }
   }
 
-  // ---------------------- REVERSE GEOCODING ----------------------
+  // ---------------- REVERSE GEOCODE ----------------
 
   Future<void> _reverseGeocode(LatLng pos) async {
+    if (!mounted) return;
     setState(() => _loadingAddress = true);
 
     try {
-      final data = await placemarkFromCoordinates(pos.latitude, pos.longitude);
+      final data =
+      await placemarkFromCoordinates(pos.latitude, pos.longitude);
+
+      if (!mounted) return;
+
       if (data.isNotEmpty) {
         final p = data.first;
         _address =
-        "${p.name ?? ""}, ${p.locality ?? ""}, ${p.administrativeArea ?? ""}, ${p.country ?? ""}";
+        "${p.name ?? ""}, ${p.locality ?? ""}, ${p.administrativeArea ?? ""}";
       } else {
         _address = "${pos.latitude}, ${pos.longitude}";
       }
@@ -85,19 +93,23 @@ class _MapPickerState extends State<MapPicker> {
       _address = "${pos.latitude}, ${pos.longitude}";
     }
 
+    if (!mounted) return;
     setState(() => _loadingAddress = false);
   }
 
-  // ---------------------- CAMERA CONTROL ----------------------
+  // ---------------- CAMERA ----------------
 
   Future<void> _moveCamera(LatLng target) async {
+    if (!_controller.isCompleted) return;
     final c = await _controller.future;
-    c.animateCamera(CameraUpdate.newCameraPosition(
-      CameraPosition(target: target, zoom: 16),
-    ));
+    c.animateCamera(
+      CameraUpdate.newCameraPosition(
+        CameraPosition(target: target, zoom: 16),
+      ),
+    );
   }
 
-  // ---------------------- UI ----------------------
+  // ---------------- UI ----------------
 
   @override
   Widget build(BuildContext context) {
@@ -112,7 +124,10 @@ class _MapPickerState extends State<MapPicker> {
                 : () {
               Navigator.pop(
                 context,
-                MapPickerResult(position: _picked!, address: _address),
+                MapPickerResult(
+                  position: _picked!,
+                  address: _address,
+                ),
               );
             },
             child: const Text(
@@ -122,8 +137,7 @@ class _MapPickerState extends State<MapPicker> {
           ),
         ],
       ),
-
-      body: FutureBuilder(
+      body: FutureBuilder<LatLng>(
         future: widget.initialPosition != null
             ? Future.value(widget.initialPosition)
             : _getCurrentPos(),
@@ -132,30 +146,30 @@ class _MapPickerState extends State<MapPicker> {
             return const Center(child: CircularProgressIndicator());
           }
 
-          final LatLng startPos = snapshot.data!;
+          final startPos = snapshot.data!;
 
           return Stack(
             children: [
               GoogleMap(
-                initialCameraPosition: CameraPosition(target: startPos, zoom: 14),
+                initialCameraPosition:
+                CameraPosition(target: startPos, zoom: 14),
                 myLocationEnabled: true,
                 myLocationButtonEnabled: false,
                 onMapCreated: (c) {
-                  if (!_controller.isCompleted) _controller.complete(c);
-
-                  // Smooth animate once map loads
-                  Future.delayed(const Duration(milliseconds: 300), () {
-                    _moveCamera(startPos);
+                  if (!_controller.isCompleted) {
+                    _controller.complete(c);
+                  }
+                  Future.microtask(() {
+                    if (mounted) _moveCamera(startPos);
                   });
                 },
-
                 onTap: widget.allowTapToPick
-                    ? (LatLng pos) {
+                    ? (pos) {
+                  if (!mounted) return;
                   setState(() => _picked = pos);
                   _reverseGeocode(pos);
                 }
                     : null,
-
                 markers: _picked == null
                     ? {}
                     : {
@@ -166,32 +180,28 @@ class _MapPickerState extends State<MapPicker> {
                 },
               ),
 
-              // ---------------- Recenter Button ----------------
               Positioned(
                 right: 16,
                 bottom: 100,
                 child: FloatingActionButton(
                   backgroundColor: Colors.white,
-                  child: const Icon(Icons.my_location, color: Colors.teal),
+                  child:
+                  const Icon(Icons.my_location, color: Colors.teal),
                   onPressed: () async {
                     final pos = await _getCurrentPos();
-                    await _moveCamera(pos);
+                    if (!mounted) return;
                     setState(() => _picked = pos);
+                    await _moveCamera(pos);
                     _reverseGeocode(pos);
                   },
                 ),
               ),
 
-              // ---------------- Address Card ----------------
               Positioned(
                 left: 16,
                 right: 16,
                 bottom: 16,
                 child: Card(
-                  elevation: 4,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
                   child: Padding(
                     padding: const EdgeInsets.all(12),
                     child: Row(
@@ -203,10 +213,8 @@ class _MapPickerState extends State<MapPicker> {
                             _picked == null
                                 ? "Tap on map to select"
                                 : _address,
-                            style: const TextStyle(fontSize: 14),
                           ),
                         ),
-                        const SizedBox(width: 8),
                         ElevatedButton(
                           style: ElevatedButton.styleFrom(
                             backgroundColor: Colors.teal,

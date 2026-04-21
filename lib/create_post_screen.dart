@@ -18,25 +18,26 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
   final TextEditingController _captionController = TextEditingController();
   final ImagePicker _picker = ImagePicker();
 
-  File? _mediaFile;
-  bool _isVideo = false;
+  final List<File> _mediaFiles = [];
+  final List<bool> _isVideo = [];
+  final List<VideoPlayerController> _videoControllers = [];
+
   bool _isUploading = false;
-  VideoPlayerController? _videoController;
 
-  // ---------------- PICK MEDIA ----------------
-
-  Future<void> _pickImage() async {
-    final picked = await _picker.pickImage(source: ImageSource.gallery);
-    if (picked == null) return;
+  // ---------------- PICK IMAGE ----------------
+  Future<void> _pickImages() async {
+    final picked = await _picker.pickMultiImage();
+    if (picked.isEmpty) return;
 
     setState(() {
-      _mediaFile = File(picked.path);
-      _isVideo = false;
-      _videoController?.dispose();
-      _videoController = null;
+      for (final x in picked) {
+        _mediaFiles.add(File(x.path));
+        _isVideo.add(false);
+      }
     });
   }
 
+  // ---------------- PICK VIDEO ----------------
   Future<void> _pickVideo() async {
     final picked = await _picker.pickVideo(
       source: ImageSource.gallery,
@@ -49,23 +50,21 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     await controller.initialize();
 
     setState(() {
-      _mediaFile = file;
-      _isVideo = true;
-      _videoController?.dispose();
-      _videoController = controller;
+      _mediaFiles.add(file);
+      _isVideo.add(true);
+      _videoControllers.add(controller);
     });
   }
 
   // ---------------- UPLOAD POST ----------------
-
   Future<void> _uploadPost() async {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
 
     final text = _captionController.text.trim();
-    if (_mediaFile == null && text.isEmpty) {
+    if (_mediaFiles.isEmpty && text.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Add text, image, or video')),
+        const SnackBar(content: Text('Add text, photo, or video')),
       );
       return;
     }
@@ -73,28 +72,33 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
     setState(() => _isUploading = true);
 
     try {
-      // 🔹 Get display name
+      // USER NAME
       String userName = user.phoneNumber ?? 'Juggad Rider';
-      try {
-        final doc = await FirebaseFirestore.instance
-            .collection('users')
-            .doc(user.uid)
-            .get();
-        final data = doc.data();
-        if (data != null && data['name'] != null) {
-          userName = data['name'];
-        }
-      } catch (_) {}
+      final userDoc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .get();
+      if (userDoc.exists && userDoc.data()?['name'] != null) {
+        userName = userDoc.data()!['name'];
+      }
 
-      // 🔹 Upload media if exists
-      String? mediaUrl;
-      if (_mediaFile != null) {
-        final fileName =
-            '${DateTime.now().millisecondsSinceEpoch}${path.extension(_mediaFile!.path)}';
-        final ref =
-        FirebaseStorage.instance.ref().child('social_posts/$fileName');
-        await ref.putFile(_mediaFile!);
-        mediaUrl = await ref.getDownloadURL();
+      // UPLOAD MEDIA
+      final List<Map<String, dynamic>> media = [];
+
+      for (int i = 0; i < _mediaFiles.length; i++) {
+        final file = _mediaFiles[i];
+        final ext = path.extension(file.path);
+        final ref = FirebaseStorage.instance
+            .ref()
+            .child('social_posts/${DateTime.now().millisecondsSinceEpoch}$ext');
+
+        await ref.putFile(file);
+        final url = await ref.getDownloadURL();
+
+        media.add({
+          'url': url,
+          'type': _isVideo[i] ? 'video' : 'image',
+        });
       }
 
       final docRef =
@@ -105,17 +109,12 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
         'userId': user.uid,
         'userName': userName,
         'text': text,
-        'mediaUrl': mediaUrl,
-        'isVideo': _isVideo,
+        'media': media,
         'likes': 0,
         'createdAt': FieldValue.serverTimestamp(),
       });
 
       if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Post shared')),
-      );
       Navigator.pop(context);
     } catch (e) {
       ScaffoldMessenger.of(context)
@@ -126,16 +125,16 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
   }
 
   // ---------------- CLEANUP ----------------
-
   @override
   void dispose() {
     _captionController.dispose();
-    _videoController?.dispose();
+    for (final c in _videoControllers) {
+      c.dispose();
+    }
     super.dispose();
   }
 
   // ---------------- UI ----------------
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -160,39 +159,50 @@ class _CreatePostScreenState extends State<CreatePostScreen> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            // PREVIEW
-            if (_mediaFile != null)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: _isVideo
-                    ? AspectRatio(
-                  aspectRatio:
-                  _videoController?.value.aspectRatio ?? 16 / 9,
-                  child: VideoPlayer(_videoController!),
-                )
-                    : Image.file(
-                  _mediaFile!,
-                  height: 220,
-                  width: double.infinity,
-                  fit: BoxFit.cover,
+            // MEDIA PREVIEW
+            if (_mediaFiles.isNotEmpty)
+              SizedBox(
+                height: 200,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _mediaFiles.length,
+                  itemBuilder: (context, i) {
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: _isVideo[i]
+                          ? AspectRatio(
+                        aspectRatio:
+                        _videoControllers.first.value.aspectRatio,
+                        child: VideoPlayer(_videoControllers.first),
+                      )
+                          : Image.file(
+                        _mediaFiles[i],
+                        width: 160,
+                        fit: BoxFit.cover,
+                      ),
+                    );
+                  },
                 ),
-              )
-            else
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: [
-                  ElevatedButton.icon(
-                    onPressed: _pickImage,
-                    icon: const Icon(Icons.photo),
-                    label: const Text('Photo'),
-                  ),
-                  ElevatedButton.icon(
-                    onPressed: _pickVideo,
-                    icon: const Icon(Icons.videocam),
-                    label: const Text('Video'),
-                  ),
-                ],
               ),
+
+            const SizedBox(height: 12),
+
+            // ACTION BUTTONS (ALWAYS VISIBLE)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                ElevatedButton.icon(
+                  onPressed: _pickImages,
+                  icon: const Icon(Icons.photo),
+                  label: const Text('Photos'),
+                ),
+                ElevatedButton.icon(
+                  onPressed: _pickVideo,
+                  icon: const Icon(Icons.videocam),
+                  label: const Text('Video'),
+                ),
+              ],
+            ),
 
             const SizedBox(height: 16),
 

@@ -1,4 +1,3 @@
-// lib/chat_service.dart
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -8,9 +7,10 @@ class ChatService {
 
   String? get uid => _auth.currentUser?.uid;
 
-  /// Stream of chats where current user participates
+  /// ================= CHAT LIST =================
   Stream<QuerySnapshot<Map<String, dynamic>>> myChatsStream() {
     if (uid == null) return const Stream.empty();
+
     return _db
         .collection('chats')
         .where('participants', arrayContains: uid)
@@ -18,108 +18,210 @@ class ChatService {
         .snapshots();
   }
 
-  /// Get messages stream for a chat
+  /// ================= MESSAGES =================
   Stream<QuerySnapshot<Map<String, dynamic>>> messagesStream(String chatId) {
     return _db
         .collection('chats')
         .doc(chatId)
         .collection('messages')
-        .orderBy('createdAt', descending: false)
+        .orderBy('createdAt')
         .snapshots();
   }
 
-  /// Create or return existing chat between current user and otherUserId.
-  Future<DocumentReference<Map<String, dynamic>>> getOrCreateChat({
+  /// ================= CREATE CHAT =================
+  Future<String> getOrCreateChat({
     required String otherUserId,
     required String otherUserName,
   }) async {
     final me = uid;
-    if (me == null) throw Exception('Not authenticated');
+    if (me == null) throw Exception("User not logged in");
 
     final ids = [me, otherUserId]..sort();
-    final chatDocId = ids.join('_');
+    final chatId = ids.join('_');
 
-    final chatRef = _db.collection('chats').doc(chatDocId);
-    final chatSnap = await chatRef.get();
+    final chatRef = _db.collection('chats').doc(chatId);
+    final snap = await chatRef.get();
 
-    if (chatSnap.exists) {
-      return chatRef;
+    if (!snap.exists) {
+      await chatRef.set({
+        "chatId": chatId,
+        "participants": ids,
+
+        /// ✅ STORE NAMES (IMPORTANT FIX)
+        "participantNames": {
+          me: _auth.currentUser?.phoneNumber ?? "You",
+          otherUserId: otherUserName,
+        },
+
+        "lastMessage": "",
+        "lastUpdated": FieldValue.serverTimestamp(),
+
+        "unreadCounts": {
+          me: 0,
+          otherUserId: 0,
+        },
+
+        "typing": {
+          me: false,
+          otherUserId: false,
+        },
+      });
     }
 
-    // create chat doc with unreadCounts map initialised to 0
-    await chatRef.set({
-      'chatId': chatDocId,
-      'participants': [me, otherUserId],
-      'participantNames': {
-        me: (_auth.currentUser?.phoneNumber ?? 'You'),
-        otherUserId: otherUserName,
-      },
-      'lastMessage': '',
-      'lastUpdated': FieldValue.serverTimestamp(),
-      'unreadCounts': {
-        me: 0,
-        otherUserId: 0,
-      },
-    });
-
-    return chatRef;
+    return chatId;
   }
 
-  /// Send a text message and update chat metadata and unread counts for others
+  /// ================= SEND TEXT =================
   Future<void> sendMessage({
     required String chatId,
     required String text,
+    required String otherUserId,
   }) async {
     final me = uid;
-    if (me == null) throw Exception('Not authenticated');
+    if (me == null) return;
 
     final chatRef = _db.collection('chats').doc(chatId);
     final msgRef = chatRef.collection('messages').doc();
 
-    // read participants so we can increment unread count for others
-    final chatSnap = await chatRef.get();
-    if (!chatSnap.exists) {
-      throw Exception('Chat does not exist');
-    }
-    final chatData = chatSnap.data()!;
-    final participants = List<String>.from(chatData['participants'] ?? []);
-
     final batch = _db.batch();
 
     batch.set(msgRef, {
-      'messageId': msgRef.id,
-      'senderId': me,
-      'text': text,
-      'createdAt': FieldValue.serverTimestamp(),
-      'readBy': [me],
+      "messageId": msgRef.id,
+      "senderId": me,
+      "text": text,
+      "type": "text",
+      "createdAt": FieldValue.serverTimestamp(),
+      "seen": false,
     });
 
-    // update lastMessage & lastUpdated
     batch.update(chatRef, {
-      'lastMessage': text,
-      'lastUpdated': FieldValue.serverTimestamp(),
+      "lastMessage": text,
+      "lastUpdated": FieldValue.serverTimestamp(),
+      "unreadCounts.$otherUserId": FieldValue.increment(1),
+      "typing.$me": false,
     });
-
-    // increment unreadCounts for all other participants
-    for (final p in participants) {
-      if (p == me) continue;
-      batch.update(chatRef, {
-        'unreadCounts.$p': FieldValue.increment(1),
-      });
-    }
 
     await batch.commit();
   }
 
-  /// Mark a chat as read for the current user (set unreadCounts.myUid = 0)
+  /// ================= SEND IMAGE =================
+  Future<void> sendImage({
+    required String chatId,
+    required String imageUrl,
+    required String otherUserId,
+  }) async {
+    final me = uid;
+    if (me == null) return;
+
+    final chatRef = _db.collection('chats').doc(chatId);
+    final msgRef = chatRef.collection('messages').doc();
+
+    final batch = _db.batch();
+
+    batch.set(msgRef, {
+      "messageId": msgRef.id,
+      "senderId": me,
+      "imageUrl": imageUrl,
+      "type": "image",
+      "createdAt": FieldValue.serverTimestamp(),
+      "seen": false,
+    });
+
+    batch.update(chatRef, {
+      "lastMessage": "📷 Image",
+      "lastUpdated": FieldValue.serverTimestamp(),
+      "unreadCounts.$otherUserId": FieldValue.increment(1),
+      "typing.$me": false,
+    });
+
+    await batch.commit();
+  }
+
+  /// ================= MARK READ =================
   Future<void> markChatRead(String chatId) async {
     final me = uid;
     if (me == null) return;
 
     final chatRef = _db.collection('chats').doc(chatId);
-    await chatRef.set({
-      'unreadCounts': {me: 0}
+
+    /// reset unread
+    await chatRef.update({
+      "unreadCounts.$me": 0,
+    });
+
+    /// only update unseen messages
+    final msgs = await chatRef
+        .collection('messages')
+        .where('seen', isEqualTo: false)
+        .get();
+
+    for (var doc in msgs.docs) {
+      if (doc['senderId'] != me) {
+        doc.reference.update({"seen": true});
+      }
+    }
+  }
+
+  /// ================= TYPING =================
+  Future<void> setTyping({
+    required String chatId,
+    required bool isTyping,
+  }) async {
+    final me = uid;
+    if (me == null) return;
+
+    await _db.collection('chats').doc(chatId).update({
+      "typing.$me": isTyping,
+    });
+  }
+  // Create chat (returns chatId) — you already have this signature
+// Future<String> getOrCreateChat({required String otherUserId, required String otherUserName})
+
+  /// 🔥 Send system message (for ride events)
+  Future<void> sendSystemMessage({
+    required String chatId,
+    required String text,
+  }) async {
+    final me = uid;
+    if (me == null) return;
+
+    final chatRef = _db.collection('chats').doc(chatId);
+    final msgRef = chatRef.collection('messages').doc();
+
+    final batch = _db.batch();
+
+    batch.set(msgRef, {
+      "messageId": msgRef.id,
+      "senderId": me,
+      "text": text,
+      "type": "system", // 👈 special type
+      "createdAt": FieldValue.serverTimestamp(),
+      "seen": false,
+    });
+
+    batch.update(chatRef, {
+      "lastMessage": text,
+      "lastUpdated": FieldValue.serverTimestamp(),
+    });
+
+    await batch.commit();
+  }
+
+  /// 🔥 (Optional) ensure names exist in chat doc
+  Future<void> ensureParticipantNames({
+    required String chatId,
+    required String otherUserId,
+    required String otherUserName,
+  }) async {
+    final me = uid;
+    if (me == null) return;
+
+    final ref = _db.collection('chats').doc(chatId);
+    await ref.set({
+      "participantNames": {
+        me: _auth.currentUser?.phoneNumber ?? "You",
+        otherUserId: otherUserName,
+      }
     }, SetOptions(merge: true));
-    // Note: we only set unreadCounts.myUid = 0, leaving other keys intact.
   }
 }

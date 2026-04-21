@@ -16,7 +16,7 @@ class _PickLocationsScreenState extends State<PickLocationsScreen> {
   String pickupAddress = "";
   String dropAddress = "";
 
-  // Go to map picker → choose pickup
+  // Pick pickup location
   Future<void> _selectPickup() async {
     final result = await Navigator.push(
       context,
@@ -25,15 +25,15 @@ class _PickLocationsScreenState extends State<PickLocationsScreen> {
       ),
     );
 
-    if (result != null) {
-      setState(() {
-        pickupPos = result.position;
-        pickupAddress = result.address;
-      });
-    }
+    if (!mounted || result == null) return;
+
+    setState(() {
+      pickupPos = result.position;
+      pickupAddress = result.address;
+    });
   }
 
-  // Go to map picker → choose destination
+  // Pick destination
   Future<void> _selectDrop() async {
     if (pickupPos == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -49,15 +49,14 @@ class _PickLocationsScreenState extends State<PickLocationsScreen> {
       ),
     );
 
-    if (result != null) {
-      setState(() {
-        dropPos = result.position;
-        dropAddress = result.address;
-      });
-    }
+    if (!mounted || result == null) return;
+
+    setState(() {
+      dropPos = result.position;
+      dropAddress = result.address;
+    });
   }
 
-  // Continue → Save and go to ride summary screen
   void _continue() {
     if (pickupPos == null || dropPos == null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -91,7 +90,10 @@ class _PickLocationsScreenState extends State<PickLocationsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text("Pickup Location", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const Text(
+              "Pickup Location",
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 8),
             GestureDetector(
               onTap: _selectPickup,
@@ -102,15 +104,19 @@ class _PickLocationsScreenState extends State<PickLocationsScreen> {
                   border: Border.all(color: Colors.teal),
                 ),
                 child: Text(
-                  pickupAddress.isEmpty ? "Select pickup location" : pickupAddress,
-                  style: const TextStyle(fontSize: 14),
+                  pickupAddress.isEmpty
+                      ? "Select pickup location"
+                      : pickupAddress,
                 ),
               ),
             ),
 
             const SizedBox(height: 20),
 
-            const Text("Destination", style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const Text(
+              "Destination",
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 8),
             GestureDetector(
               onTap: _selectDrop,
@@ -121,8 +127,9 @@ class _PickLocationsScreenState extends State<PickLocationsScreen> {
                   border: Border.all(color: Colors.teal),
                 ),
                 child: Text(
-                  dropAddress.isEmpty ? "Select destination" : dropAddress,
-                  style: const TextStyle(fontSize: 14),
+                  dropAddress.isEmpty
+                      ? "Select destination"
+                      : dropAddress,
                 ),
               ),
             ),
@@ -176,9 +183,11 @@ class RideSummaryScreen extends StatelessWidget {
             const SizedBox(height: 20),
             ElevatedButton(
               onPressed: () {
-                // Next step (Step 2): Save ride request to FIRESTORE
+                // Step 2: Save ride request (later)
               },
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.teal,
+              ),
               child: const Text("Request Ride"),
             ),
           ],

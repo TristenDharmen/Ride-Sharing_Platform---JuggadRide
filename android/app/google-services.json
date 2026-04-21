@@ -7,15 +7,15 @@
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:813696711231:android:c6850d37ad471d6ed1568a",
+        "mobilesdk_app_id": "1:813696711231:android:3108dbf439c2552fd1568a",
         "android_client_info": {
-          "package_name": "com.example.ride_saathi"
+          "package_name": "com.juggadride.app"
         }
       },
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyBDtbn31Ued_cpgppDSK19BEmPvBv75OtY"
+          "current_key": "AIzaSyDhyEpNkWvGlqyNZgaac7wuIMJOtUkM6Po"
         }
       ],
       "services": {

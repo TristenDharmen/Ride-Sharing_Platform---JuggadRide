@@ -16,9 +16,11 @@ class RideRequestsScreen extends StatefulWidget {
 
 class _RideRequestsScreenState extends State<RideRequestsScreen> {
   final RideService _rideService = RideService();
-  final String? _currentUserId = FirebaseAuth.instance.currentUser?.uid;
+  final ChatService _chatService = ChatService();
 
-  // local optimistic map to avoid flicker while waiting for Firestore writes
+  final String? _currentUserId =
+      FirebaseAuth.instance.currentUser?.uid;
+
   final Map<String, String> _localStatus = {};
 
   Color _statusColor(String status) {
@@ -29,7 +31,6 @@ class _RideRequestsScreenState extends State<RideRequestsScreen> {
         return Colors.red;
       case 'cancelled':
         return Colors.grey;
-      case 'pending':
       default:
         return Colors.orange;
     }
@@ -48,58 +49,66 @@ class _RideRequestsScreenState extends State<RideRequestsScreen> {
     }
   }
 
-  /// Accept request -> run transaction in RideService, then auto-create chat and open it.
+  /// ✅ ACCEPT REQUEST → create chat + send system message
   Future<void> _acceptRequest({
     required String requestId,
     required String rideId,
     required String passengerId,
     required String passengerName,
   }) async {
-    // optimistic UI: show accepted immediately
     setState(() => _localStatus[requestId] = 'accepted');
 
     try {
-      await _rideService.acceptRideRequest(requestId: requestId, rideId: rideId);
-
-      // auto-create/get chat (non-fatal)
-      DocumentReference<Map<String, dynamic>> chatRef;
-      try {
-        chatRef = await ChatService().getOrCreateChat(
-          otherUserId: passengerId,
-          otherUserName: passengerName.isNotEmpty ? passengerName : 'Rider',
-        );
-      } catch (e) {
-        // chat creation failure should not block user — show a snackbar
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Accepted but chat creation failed: $e')),
-          );
-        }
-        return;
-      }
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Request accepted. Chat created.')),
+      await _rideService.acceptRideRequest(
+        requestId: requestId,
+        rideId: rideId,
       );
 
-      // open chat automatically for driver
+      /// 🔥 CREATE CHAT
+      final chatId = await _chatService.getOrCreateChat(
+        otherUserId: passengerId,
+        otherUserName:
+        passengerName.isNotEmpty ? passengerName : "Rider",
+      );
+
+      /// 🔥 ENSURE NAMES
+      await _chatService.ensureParticipantNames(
+        chatId: chatId,
+        otherUserId: passengerId,
+        otherUserName:
+        passengerName.isNotEmpty ? passengerName : "Rider",
+      );
+
+      /// 🔥 AUTO MESSAGE
+      await _chatService.sendSystemMessage(
+        chatId: chatId,
+        text: "✅ Ride accepted. You can chat now.",
+      );
+
       if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Request accepted")),
+      );
+
+      /// 🔥 OPEN CHAT
       Navigator.push(
         context,
         MaterialPageRoute(
           builder: (_) => ChatScreen(
-            chatId: chatRef.id,
+            chatId: chatId,
             otherId: passengerId,
             otherName: passengerName,
           ),
         ),
       );
     } catch (e) {
-      // rollback optimistic UI
       setState(() => _localStatus.remove(requestId));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Accept failed: $e')));
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Accept failed: $e")),
+      );
     }
   }
 
@@ -108,151 +117,111 @@ class _RideRequestsScreenState extends State<RideRequestsScreen> {
 
     try {
       await _rideService.rejectRideRequest(requestId);
+
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Request rejected')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Request rejected")),
+      );
     } catch (e) {
       setState(() => _localStatus.remove(requestId));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Reject failed: $e')));
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Reject failed: $e")),
+      );
     }
   }
 
-  /// Open chat (create if missing) when message icon tapped
-  Future<void> _openChatWithPassenger(String passengerId, String passengerName) async {
-    if (passengerId.isEmpty) return;
+  /// 🔥 OPEN CHAT
+  Future<void> _openChat(String passengerId, String name) async {
+    final chatId = await _chatService.getOrCreateChat(
+      otherUserId: passengerId,
+      otherUserName: name,
+    );
 
-    try {
-      final chatRef = await ChatService().getOrCreateChat(
-        otherUserId: passengerId,
-        otherUserName: passengerName.isNotEmpty ? passengerName : 'Rider',
-      );
-      if (!mounted) return;
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => ChatScreen(chatId: chatRef.id, otherId: passengerId, otherName: passengerName),
+    if (!mounted) return;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(
+          chatId: chatId,
+          otherId: passengerId,
+          otherName: name,
         ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Unable to open chat: $e')));
-    }
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     if (_currentUserId == null) {
       return const Scaffold(
-        body: Center(child: Text('Please log in to view ride requests')),
+        body: Center(child: Text("Login required")),
       );
     }
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: _rideService.getRequestsForDriver(),
       builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return Center(child: Text('Error: ${snapshot.error}'));
-        }
         if (!snapshot.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
 
         final docs = snapshot.data!.docs;
+
         if (docs.isEmpty) {
-          return const Center(child: Text('No requests yet'));
+          return const Center(child: Text("No requests yet"));
         }
 
-        return ListView.separated(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          separatorBuilder: (_, __) => const Divider(height: 1),
+        return ListView.builder(
           itemCount: docs.length,
           itemBuilder: (context, index) {
-            final doc = docs[index];
-            final data = doc.data();
+            final data = docs[index].data();
 
-            final requestId = (data['requestId'] as String?) ?? doc.id;
-            final passengerId = (data['passengerId'] as String?) ?? '';
-            final passengerName = (data['passengerName'] as String?) ?? (data['passengerPhone'] as String?) ?? 'Rider';
-            final dbStatus = (data['status'] as String?) ?? 'pending';
-            final status = _localStatus[requestId] ?? dbStatus;
-            final createdAtTs = data['createdAt'] as Timestamp?;
-            final createdAt = createdAtTs?.toDate();
-            final timeString = createdAt != null
-                ? '${createdAt.hour.toString().padLeft(2, '0')}:${createdAt.minute.toString().padLeft(2, '0')}'
-                : '';
-            final rideId = (data['rideId'] as String?) ?? '';
+            final requestId = data['requestId'] ?? docs[index].id;
+            final passengerId = data['passengerId'] ?? '';
+            final passengerName =
+                data['passengerName'] ?? "Rider";
+            final rideId = data['rideId'] ?? '';
 
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Card(
-                elevation: 2,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                child: ListTile(
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  leading: CircleAvatar(
-                    backgroundColor: Colors.teal.shade50,
-                    child: Text(
-                      passengerName.isNotEmpty ? passengerName[0].toUpperCase() : 'R',
-                      style: const TextStyle(color: Colors.teal),
+            final status =
+                _localStatus[requestId] ??
+                    data['status'] ??
+                    'pending';
+
+            return ListTile(
+              title: Text(passengerName),
+              subtitle: Text(_displayStatus(status)),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (status == 'accepted')
+                    IconButton(
+                      icon: const Icon(Icons.message),
+                      onPressed: () =>
+                          _openChat(passengerId, passengerName),
                     ),
-                  ),
-                  title: Text(passengerName),
-                  subtitle: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if ((data['source'] as String?) != null && (data['destination'] as String?) != null)
-                        Text('${data['source']} → ${data['destination']}'),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            decoration: BoxDecoration(
-                              color: _statusColor(status),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              _displayStatus(status),
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 12),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          if (timeString.isNotEmpty)
-                            Text(timeString, style: const TextStyle(fontSize: 11, color: Colors.grey)),
-                        ],
+                  if (status == 'pending') ...[
+                    TextButton(
+                      onPressed: () => _acceptRequest(
+                        requestId: requestId,
+                        rideId: rideId,
+                        passengerId: passengerId,
+                        passengerName: passengerName,
                       ),
-                    ],
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (status == 'accepted') ...[
-                        IconButton(
-                          icon: const Icon(Icons.message, color: Colors.teal),
-                          tooltip: 'Message',
-                          onPressed: () => _openChatWithPassenger(passengerId, passengerName),
-                        ),
-                      ] else if (status == 'pending') ...[
-                        TextButton(
-                          onPressed: () => _acceptRequest(
-                            requestId: requestId,
-                            rideId: rideId,
-                            passengerId: passengerId,
-                            passengerName: passengerName,
-                          ),
-                          child: const Text('Accept'),
-                        ),
-                        TextButton(
-                          onPressed: () => _rejectRequest(requestId),
-                          child: const Text('Reject', style: TextStyle(color: Colors.red)),
-                        ),
-                      ] else ...[
-                        const SizedBox.shrink(),
-                      ],
-                    ],
-                  ),
-                  isThreeLine: true,
-                ),
+                      child: const Text("Accept"),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          _rejectRequest(requestId),
+                      child: const Text(
+                        "Reject",
+                        style: TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  ]
+                ],
               ),
             );
           },

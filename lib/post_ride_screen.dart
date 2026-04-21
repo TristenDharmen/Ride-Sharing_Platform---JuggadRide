@@ -9,45 +9,64 @@ import 'map_picker.dart';
 import 'media_upload_service.dart';
 
 class PostRideScreen extends StatefulWidget {
-  const PostRideScreen({super.key});
+  /// 🔥 NEW: used for EDIT
+  final String? rideId; // null = create, not null = edit
+  final Map<String, dynamic>? existingData;
+
+  const PostRideScreen({
+    super.key,
+    this.rideId,
+    this.existingData,
+  });
 
   @override
   State<PostRideScreen> createState() => _PostRideScreenState();
 }
 
 class _PostRideScreenState extends State<PostRideScreen> {
-  final TextEditingController _fareCtrl = TextEditingController();
-  final TextEditingController _seatsCtrl = TextEditingController();
+  final _fareCtrl = TextEditingController();
+  final _seatsCtrl = TextEditingController();
+  final _pickupManualCtrl = TextEditingController();
+  final _destManualCtrl = TextEditingController();
 
   LatLng? _source;
   LatLng? _destination;
-  String _sourceAddress = '';
-  String _destinationAddress = '';
 
-  final Completer<GoogleMapController> _mapController = Completer();
   final List<XFile> _mediaFiles = [];
-
   bool _posting = false;
 
+  String? _vehicleNumber;
+  String? _licenseNumber;
+
+  // =====================================================
+  // 🔥 PREFILL DATA WHEN EDITING
+  // =====================================================
   @override
-  void dispose() {
-    _fareCtrl.dispose();
-    _seatsCtrl.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+
+    if (widget.existingData != null) {
+      final d = widget.existingData!;
+
+      _pickupManualCtrl.text = d['sourceAddress'] ?? '';
+      _destManualCtrl.text = d['destinationAddress'] ?? '';
+      _fareCtrl.text = (d['farePerSeat'] ?? '').toString();
+      _seatsCtrl.text = (d['availableSeats'] ?? '').toString();
+    }
   }
 
-  // ---------------- PICK LOCATIONS ----------------
-
+  // =====================================================
+  // PICK LOCATIONS
+  // =====================================================
   Future<void> _pickSource() async {
     final res = await Navigator.push<MapPickerResult?>(
       context,
-      MaterialPageRoute(builder: (_) => const MapPicker(title: 'Pick Pickup')),
+      MaterialPageRoute(builder: (_) => const MapPicker(title: 'Pickup')),
     );
-
     if (res != null) {
       setState(() {
         _source = res.position;
-        _sourceAddress = res.address;
+        _pickupManualCtrl.text = res.address;
       });
     }
   }
@@ -55,21 +74,19 @@ class _PostRideScreenState extends State<PostRideScreen> {
   Future<void> _pickDestination() async {
     final res = await Navigator.push<MapPickerResult?>(
       context,
-      MaterialPageRoute(
-        builder: (_) => const MapPicker(title: 'Pick Destination'),
-      ),
+      MaterialPageRoute(builder: (_) => const MapPicker(title: 'Destination')),
     );
-
     if (res != null) {
       setState(() {
         _destination = res.position;
-        _destinationAddress = res.address;
+        _destManualCtrl.text = res.address;
       });
     }
   }
 
-  // ---------------- MEDIA PICK (OPTIONAL) ----------------
-
+  // =====================================================
+  // PICK MEDIA
+  // =====================================================
   Future<void> _pickMedia() async {
     final picker = ImagePicker();
     final files = await picker.pickMultipleMedia();
@@ -78,198 +95,257 @@ class _PostRideScreenState extends State<PostRideScreen> {
     }
   }
 
-  // ---------------- POST RIDE (FIXED STEP-1) ----------------
-
+  // =====================================================
+  // 🔥 CREATE OR UPDATE RIDE (THIS IS STEP 3 FIX)
+  // =====================================================
   Future<void> _postRide() async {
     if (_posting) return;
-
-    if (_source == null || _destination == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Pick pickup & destination')),
-      );
-      return;
-    }
-
-    if (_fareCtrl.text.isEmpty || _seatsCtrl.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter fare & seats')),
-      );
-      return;
-    }
-
-    final int fare = int.tryParse(_fareCtrl.text) ?? 0;
-    final int seats = int.tryParse(_seatsCtrl.text) ?? 0;
-
-    // 🚫 HARD BLOCK — NO 0 SEATS
-    if (seats <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Available seats must be at least 1'),
-        ),
-      );
-      return;
-    }
 
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
 
+    final userDoc = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(user.uid)
+        .get();
+
+    final profile = userDoc.data();
+    if (profile == null) {
+      _showError('User profile not found');
+      return;
+    }
+
+    // 🔒 DRIVER CHECK
+    if (profile['role'] != 'driver') {
+      _showError('Only drivers can post rides');
+      return;
+    }
+
+    if (profile['profileComplete'] != true ||
+        profile['aadhaarVerified'] != true) {
+      _showError('Complete profile verification first');
+      return;
+    }
+
+    _vehicleNumber = profile['vehicleNumber'];
+    _licenseNumber = profile['licenseNumber'];
+
+    if (_vehicleNumber == null || _licenseNumber == null) {
+      _showError('Vehicle or license missing in profile');
+      return;
+    }
+
+    if (_pickupManualCtrl.text.trim().isEmpty ||
+        _destManualCtrl.text.trim().isEmpty) {
+      _showError('Enter pickup & destination');
+      return;
+    }
+
+    final fare = int.tryParse(_fareCtrl.text) ?? 0;
+    final seats = int.tryParse(_seatsCtrl.text) ?? 0;
+
+    if (fare <= 0 || seats <= 0) {
+      _showError('Invalid fare or seats');
+      return;
+    }
+
     setState(() => _posting = true);
 
     try {
+      // ---------- MEDIA ----------
       List<String> mediaUrls = [];
+      String? imageUrl;
 
-      // MEDIA IS OPTIONAL
       if (_mediaFiles.isNotEmpty) {
-        final mediaService = MediaUploadService();
-        mediaUrls = await mediaService.uploadRideMedia(_mediaFiles);
+        mediaUrls =
+        await MediaUploadService().uploadRideMedia(_mediaFiles);
+        if (mediaUrls.isNotEmpty) {
+          imageUrl = mediaUrls.first;
+        }
       }
 
-      await FirebaseFirestore.instance.collection('rides').add({
-        'driverId': user.uid,
-        'source': {
-          'lat': _source!.latitude,
-          'lng': _source!.longitude,
-        },
-        'destination': {
-          'lat': _destination!.latitude,
-          'lng': _destination!.longitude,
-        },
-        'sourceAddress': _sourceAddress,
-        'destinationAddress': _destinationAddress,
-        'farePerSeat': fare,
-        'availableSeats': seats, // ✅ GUARANTEED >= 1
-        'media': mediaUrls,
-        'status': 'active',
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      final ridesRef = FirebaseFirestore.instance.collection('rides');
+
+      // =====================================================
+      // 🔥 DIFFERENCE BETWEEN CREATE & EDIT
+      // =====================================================
+      if (widget.rideId == null) {
+        // ➕ CREATE
+        await ridesRef.add({
+          'driverId': user.uid,
+          'sourceAddress': _pickupManualCtrl.text.trim(),
+          'destinationAddress': _destManualCtrl.text.trim(),
+          'farePerSeat': fare,
+          'availableSeats': seats,
+          'vehicleNumber': _vehicleNumber,
+          'licenseNumber': _licenseNumber,
+          'userName': profile['name'] ?? 'Rider',
+          'media': mediaUrls,
+          'imageUrl': imageUrl,
+          'status': 'active',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      } else {
+        // ✏️ EDIT
+        await ridesRef.doc(widget.rideId).update({
+          'sourceAddress': _pickupManualCtrl.text.trim(),
+          'destinationAddress': _destManualCtrl.text.trim(),
+          'farePerSeat': fare,
+          'availableSeats': seats,
+          'media': mediaUrls,
+          'imageUrl': imageUrl,
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      }
 
       if (!mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('✅ Ride posted successfully')),
+        SnackBar(
+          content: Text(
+            widget.rideId == null
+                ? '✅ Ride posted successfully'
+                : '✏️ Ride updated successfully',
+          ),
+        ),
       );
 
       Navigator.pop(context);
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Error: $e')),
-      );
+      _showError(e.toString());
     } finally {
-      if (mounted) setState(() => _posting = false);
+      setState(() => _posting = false);
     }
   }
 
-  // ---------------- UI ----------------
+  void _showError(String msg) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(msg)));
+  }
 
+  // =====================================================
+  // UI
+  // =====================================================
   @override
   Widget build(BuildContext context) {
+    final isEdit = widget.rideId != null;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Post Ride'),
-        backgroundColor: Colors.teal,
+        title: Text(
+          isEdit ? 'Edit Ride' : 'Post Ride',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        centerTitle: true,
       ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            ListTile(
-              leading: const Icon(Icons.location_on),
-              title: Text(
-                _sourceAddress.isEmpty
-                    ? 'Pick Pickup Location'
-                    : _sourceAddress,
-              ),
-              onTap: _pickSource,
-            ),
-            ListTile(
-              leading: const Icon(Icons.flag),
-              title: Text(
-                _destinationAddress.isEmpty
-                    ? 'Pick Destination'
-                    : _destinationAddress,
-              ),
-              onTap: _pickDestination,
-            ),
-
-            if (_source != null && _destination != null)
-              SizedBox(
-                height: 220,
-                child: GoogleMap(
-                  initialCameraPosition: CameraPosition(
-                    target: _source!,
-                    zoom: 13,
-                  ),
-                  markers: {
-                    Marker(markerId: const MarkerId('src'), position: _source!),
-                    Marker(
-                        markerId: const MarkerId('dest'),
-                        position: _destination!),
-                  },
-                  onMapCreated: (c) {
-                    if (!_mapController.isCompleted) {
-                      _mapController.complete(c);
-                    }
-                  },
-                ),
-              ),
-
-            const SizedBox(height: 16),
-
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _fareCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Fare per seat (₹)',
-                      border: OutlineInputBorder(),
+            _sectionTitle('Route'),
+            _card(
+              Column(
+                children: [
+                  TextField(
+                    controller: _pickupManualCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Pickup location',
+                      prefixIcon: const Icon(Icons.my_location),
+                      suffixIcon: IconButton(
+                        icon: const Icon(Icons.map),
+                        onPressed: _pickSource,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: TextField(
-                    controller: _seatsCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Available seats',
-                      border: OutlineInputBorder(),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _destManualCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Destination',
+                      prefixIcon: const Icon(Icons.location_on),
+                      suffixIcon: IconButton(
+                        icon: const Icon(Icons.map),
+                        onPressed: _pickDestination,
+                      ),
                     ),
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            _sectionTitle('Ride Details'),
+            _card(
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _fareCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Fare (₹)',
+                        prefixIcon: Icon(Icons.currency_rupee),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: _seatsCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Seats',
+                        prefixIcon: Icon(Icons.event_seat),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            _sectionTitle('Photos'),
+            _card(
+              OutlinedButton.icon(
+                icon: const Icon(Icons.photo),
+                label: Text(
+                  _mediaFiles.isEmpty
+                      ? 'Add ride photos'
+                      : '${_mediaFiles.length} photo(s) added',
                 ),
-              ],
-            ),
-
-            const SizedBox(height: 16),
-
-            OutlinedButton.icon(
-              onPressed: _pickMedia,
-              icon: const Icon(Icons.add_a_photo),
-              label: const Text('Add photos / video (optional)'),
-            ),
-
-            if (_mediaFiles.isNotEmpty)
-              Text(
-                '${_mediaFiles.length} media selected',
-                style: const TextStyle(color: Colors.green),
+                onPressed: _pickMedia,
               ),
-
-            const SizedBox(height: 24),
-
-            ElevatedButton(
-              onPressed: _posting ? null : _postRide,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.teal,
-                minimumSize: const Size.fromHeight(50),
+            ),
+            const SizedBox(height: 30),
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: ElevatedButton(
+                onPressed: _posting ? null : _postRide,
+                child: Text(
+                  isEdit ? 'Update Ride' : 'Post Ride',
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.bold),
+                ),
               ),
-              child: _posting
-                  ? const CircularProgressIndicator(color: Colors.white)
-                  : const Text('Post Ride'),
             ),
           ],
         ),
       ),
     );
   }
+
+  Widget _sectionTitle(String title) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(title,
+        style:
+        const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+  );
+
+  Widget _card(Widget child) => Container(
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: Colors.grey.shade300),
+    ),
+    child: child,
+  );
 }

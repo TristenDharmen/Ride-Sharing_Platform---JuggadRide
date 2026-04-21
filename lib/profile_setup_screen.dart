@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+
 import 'edit_profile_screen.dart';
+import 'home_screen.dart';
 import 'phone_auth.dart';
 
 class ProfileSetupScreen extends StatefulWidget {
@@ -12,9 +14,11 @@ class ProfileSetupScreen extends StatefulWidget {
 }
 
 class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
-  final _auth = FirebaseAuth.instance;
-  final _firestore = FirebaseFirestore.instance;
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+
   Map<String, dynamic>? userData;
+  bool isLoading = true;
 
   @override
   void initState() {
@@ -22,32 +26,83 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
     _loadProfile();
   }
 
+  // ---------------- LOAD PROFILE ----------------
   Future<void> _loadProfile() async {
     final user = _auth.currentUser;
     if (user == null) return;
 
-    final doc = await _firestore.collection('users').doc(user.uid).get();
-    if (doc.exists) {
-      setState(() {
+    try {
+      final doc = await _firestore.collection('users').doc(user.uid).get();
+
+      if (doc.exists) {
         userData = doc.data();
-      });
+      } else {
+        // Create empty doc if missing (IMPORTANT FIX)
+        await _firestore.collection('users').doc(user.uid).set({
+          'uid': user.uid,
+          'phone': user.phoneNumber,
+          'profileComplete': false,
+        });
+
+        userData = {
+          'phone': user.phoneNumber,
+          'name': '',
+        };
+      }
+    } catch (e) {
+      debugPrint("Profile load error: $e");
+    }
+
+    if (mounted) {
+      setState(() => isLoading = false);
     }
   }
 
+  // ---------------- CONTINUE TO APP ----------------
+  Future<void> _enterApp() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+
+    try {
+      await _firestore.collection('users').doc(user.uid).set({
+        'profileComplete': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      if (!mounted) return;
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const HomeScreen()),
+            (_) => false,
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text("Failed to continue: $e")),
+      );
+    }
+  }
+
+  // ---------------- LOGOUT ----------------
   Future<void> _logout() async {
     await _auth.signOut();
+    if (!mounted) return;
+
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(builder: (_) => const PhoneAuthScreen()),
-          (route) => false,
+          (_) => false,
     );
   }
 
+  // ---------------- UI ----------------
   @override
   Widget build(BuildContext context) {
-    if (userData == null) {
+    if (isLoading) {
       return const Scaffold(
-        body: Center(child: CircularProgressIndicator(color: Colors.teal)),
+        body: Center(
+          child: CircularProgressIndicator(color: Colors.teal),
+        ),
       );
     }
 
@@ -57,92 +112,57 @@ class _ProfileSetupScreenState extends State<ProfileSetupScreen> {
         backgroundColor: Colors.teal,
         actions: [
           IconButton(
-            onPressed: _logout,
-            icon: const Icon(Icons.logout),
-            tooltip: 'Logout',
+            icon: const Icon(Icons.check),
+            tooltip: "Continue",
+            onPressed: _enterApp,
           ),
         ],
       ),
-      backgroundColor: Colors.white,
-      body: SingleChildScrollView(
+      body: Padding(
         padding: const EdgeInsets.all(20),
         child: Column(
           children: [
             CircleAvatar(
               radius: 55,
               backgroundColor: Colors.teal.shade100,
-              backgroundImage: userData!['photoUrl'] != null &&
-                  userData!['photoUrl'].toString().isNotEmpty
-                  ? NetworkImage(userData!['photoUrl'])
-                  : null,
-              child: (userData!['photoUrl'] == null ||
-                  userData!['photoUrl'].toString().isEmpty)
-                  ? const Icon(Icons.person, size: 60, color: Colors.white)
-                  : null,
+              child: const Icon(Icons.person, size: 60, color: Colors.white),
             ),
             const SizedBox(height: 15),
+
             Text(
-              userData!['name'] ?? 'No Name',
+              (userData?['name'] ?? '').toString().isNotEmpty
+                  ? userData!['name']
+                  : 'No Name',
               style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
             ),
-            Text(
-              userData!['phone'] ?? '',
-              style: const TextStyle(color: Colors.grey),
-            ),
-            const SizedBox(height: 30),
+            const SizedBox(height: 4),
+            Text(userData?['phone'] ?? ''),
 
-            // Info cards
-            _infoTile(Icons.person, "Gender", userData!['gender']),
-            _infoTile(Icons.cake, "Age", userData!['age']),
-            _infoTile(Icons.directions_car, "Vehicle", userData!['vehicle']),
-            _infoTile(Icons.badge, "License", userData!['license']),
             const SizedBox(height: 30),
 
             ElevatedButton.icon(
-              onPressed: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => const EditProfileScreen()),
-                );
-              },
               icon: const Icon(Icons.edit),
               label: const Text("Edit Profile"),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.teal,
-                padding:
-                const EdgeInsets.symmetric(horizontal: 60, vertical: 14),
-              ),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.teal),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const EditProfileScreen()),
+                );
+                setState(() => isLoading = true);
+                await _loadProfile();
+              },
             ),
+
             const SizedBox(height: 20),
 
             ElevatedButton.icon(
-              onPressed: _logout,
               icon: const Icon(Icons.logout),
               label: const Text("Logout"),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.redAccent,
-                padding:
-                const EdgeInsets.symmetric(horizontal: 60, vertical: 14),
-              ),
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+              onPressed: _logout,
             ),
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _infoTile(IconData icon, String title, dynamic value) {
-    return Card(
-      margin: const EdgeInsets.symmetric(vertical: 8),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-      child: ListTile(
-        leading: Icon(icon, color: Colors.teal),
-        title: Text(title),
-        subtitle: Text(
-          value != null && value.toString().isNotEmpty
-              ? value.toString()
-              : "Not specified",
         ),
       ),
     );

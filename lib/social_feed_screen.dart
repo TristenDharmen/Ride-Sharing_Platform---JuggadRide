@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'create_post_screen.dart';
+import 'package:share_plus/share_plus.dart';
+
 import 'comment_sheet.dart';
+import 'create_post_screen.dart';
 
 class SocialFeedScreen extends StatefulWidget {
   const SocialFeedScreen({super.key});
@@ -12,279 +14,255 @@ class SocialFeedScreen extends StatefulWidget {
 }
 
 class _SocialFeedScreenState extends State<SocialFeedScreen> {
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final _firestore = FirebaseFirestore.instance;
+  final _auth = FirebaseAuth.instance;
+  final _postController = TextEditingController();
 
-  final TextEditingController _postController = TextEditingController();
-  bool _isPosting = false;
+  final Map<String, Set<String>> _localLikes = {};
+  bool _posting = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _postController.addListener(() {
-      setState(() {}); // enable/disable send button
-    });
+  // ---------------- TIME AGO ----------------
+  String _timeAgo(Timestamp? ts) {
+    if (ts == null) return '';
+    final d = DateTime.now().difference(ts.toDate());
+    if (d.inMinutes < 1) return 'Just now';
+    if (d.inMinutes < 60) return '${d.inMinutes}m';
+    if (d.inHours < 24) return '${d.inHours}h';
+    return '${d.inDays}d';
   }
 
-  @override
-  void dispose() {
-    _postController.dispose();
-    super.dispose();
-  }
-
-  // ---------------- CREATE TEXT POST ----------------
+  // ---------------- CREATE POST ----------------
   Future<void> _createPost() async {
     final user = _auth.currentUser;
-    if (user == null) return;
+    if (user == null || _postController.text.trim().isEmpty) return;
 
-    final text = _postController.text.trim();
-    if (text.isEmpty) return;
+    setState(() => _posting = true);
 
-    setState(() => _isPosting = true);
+    final userDoc =
+    await _firestore.collection('users').doc(user.uid).get();
+
+    await _firestore.collection('social_posts').add({
+      'userId': user.uid,
+      'userName': userDoc.data()?['name'] ?? 'User',
+      'profileImage': userDoc.data()?['profileImage'] ?? '',
+      'text': _postController.text.trim(),
+      'media': [],
+      'likes': [],
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+
+    _postController.clear();
+    setState(() => _posting = false);
+  }
+
+  // ---------------- LIKE (SAFE) ----------------
+  Future<void> _toggleLike(String postId, Set<String> likes) async {
+    final uid = _auth.currentUser!.uid;
+
+    // optimistic UI
+    setState(() {
+      likes.contains(uid) ? likes.remove(uid) : likes.add(uid);
+      _localLikes[postId] = likes;
+    });
 
     try {
-      String userName = user.phoneNumber ?? 'Rider';
-
-      try {
-        final userDoc =
-        await _firestore.collection('users').doc(user.uid).get();
-        if (userDoc.data()?['name'] != null) {
-          userName = userDoc['name'];
-        }
-      } catch (_) {}
-
-      final docRef = _firestore.collection('social_posts').doc();
-      await docRef.set({
-        'postId': docRef.id,
-        'userId': user.uid,
-        'userName': userName,
-        'text': text,
-        'likes': 0,
-        'createdAt': Timestamp.now(),
+      await _firestore.collection('social_posts').doc(postId).update({
+        'likes': likes.contains(uid)
+            ? FieldValue.arrayUnion([uid])
+            : FieldValue.arrayRemove([uid]),
       });
-
-      _postController.clear();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Error: $e')));
-    } finally {
-      if (mounted) setState(() => _isPosting = false);
+    } catch (_) {
+      // ❗ silently ignore backend failure
     }
   }
 
-  // ---------------- DELETE POST ----------------
-  Future<void> _deletePost(String postId) async {
-    await _firestore.collection('social_posts').doc(postId).delete();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Post deleted')));
-  }
-
-  // ---------------- REPORT POST ----------------
-  Future<void> _reportPost(String postId) async {
-    final user = _auth.currentUser;
-    if (user == null) return;
-
-    await _firestore.collection('reported_posts').add({
-      'postId': postId,
-      'reportedBy': user.uid,
-      'createdAt': Timestamp.now(),
-    });
-
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Post reported')));
-  }
-
-  // ---------------- PROFILE DIALOG ----------------
-  void _openProfile(String name) {
-    showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('User Profile'),
-        content: Text('Profile of $name\n(Profile screen coming soon)'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Close'),
+  // ---------------- IMAGE VIEW ----------------
+  void _openImage(String url) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(backgroundColor: Colors.black),
+          body: Center(
+            child: InteractiveViewer(
+              child: Image.network(url),
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
 
+  // ---------------- COMMENTS ----------------
   void _openComments(String postId) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      builder: (_) => SizedBox(
-        height: MediaQuery.of(context).size.height * 0.75,
-        child: CommentSheet(postId: postId),
-      ),
+      builder: (_) => CommentSheet(postId: postId),
     );
   }
 
-  void _openMediaPostCreator() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const CreatePostScreen()),
-    );
+  // ---------------- SHARE ----------------
+  void _sharePost(String text) {
+    Share.share(text.isEmpty ? 'Post from JuggadRide' : text);
   }
 
-  // ---------------- UI ----------------
   @override
   Widget build(BuildContext context) {
-    final currentUserId = _auth.currentUser?.uid;
+    final uid = _auth.currentUser?.uid;
 
-    return Column(
-      children: [
-        // CREATE POST BAR
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const CircleAvatar(radius: 18, child: Text('JR')),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _postController,
-                  maxLines: null,
-                  decoration: InputDecoration(
-                    hintText: 'Share an update...',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  ),
-                ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.photo_camera, color: Colors.teal),
-                onPressed: _openMediaPostCreator,
-              ),
-              _isPosting
-                  ? const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              )
-                  : IconButton(
-                icon: const Icon(Icons.send, color: Colors.teal),
-                onPressed: _postController.text.trim().isEmpty
-                    ? null
-                    : _createPost,
-              ),
-            ],
-          ),
-        ),
-
-        const Divider(height: 1),
-
-        // FEED
-        Expanded(
-          child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: _firestore
-                .collection('social_posts')
-                .orderBy('createdAt', descending: true)
-                .snapshots(),
-            builder: (context, snapshot) {
-              if (!snapshot.hasData) {
-                return const Center(child: CircularProgressIndicator());
-              }
-
-              final docs = snapshot.data!.docs;
-              if (docs.isEmpty) {
-                return const Center(child: Text('No community posts yet'));
-              }
-
-              return ListView.builder(
-                itemCount: docs.length,
-                itemBuilder: (context, index) {
-                  final doc = docs[index];
-                  final data = doc.data();
-                  final isMyPost = data['userId'] == currentUserId;
-
-                  return Card(
-                    margin: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 6),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          // HEADER
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              GestureDetector(
-                                onTap: () =>
-                                    _openProfile(data['userName'] ?? 'Rider'),
-                                child: Text(
-                                  data['userName'] ?? 'Rider',
-                                  style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.teal),
-                                ),
-                              ),
-                              PopupMenuButton<String>(
-                                onSelected: (value) {
-                                  if (value == 'delete') {
-                                    _deletePost(doc.id);
-                                  } else {
-                                    _reportPost(doc.id);
-                                  }
-                                },
-                                itemBuilder: (_) => [
-                                  if (isMyPost)
-                                    const PopupMenuItem(
-                                      value: 'delete',
-                                      child: Text('Delete'),
-                                    ),
-                                  if (!isMyPost)
-                                    const PopupMenuItem(
-                                      value: 'report',
-                                      child: Text('Report'),
-                                    ),
-                                ],
-                              ),
-                            ],
-                          ),
-
-                          const SizedBox(height: 6),
-
-                          if ((data['text'] ?? '').toString().isNotEmpty)
-                            Text(data['text']),
-
-                          const SizedBox(height: 8),
-
-                          Row(
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.comment_outlined,
-                                    color: Colors.teal),
-                                onPressed: () => _openComments(doc.id),
-                              ),
-                              const Text('Comment'),
-                            ],
-                          ),
-                        ],
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            // CREATE POST
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  const CircleAvatar(child: Icon(Icons.person)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _postController,
+                      decoration: const InputDecoration(
+                        hintText: 'Share an update...',
+                        border: OutlineInputBorder(),
                       ),
                     ),
+                  ),
+                  _posting
+                      ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                      : IconButton(
+                    icon:
+                    const Icon(Icons.send, color: Colors.teal),
+                    onPressed: _createPost,
+                  ),
+                ],
+              ),
+            ),
+
+            const Divider(height: 1),
+
+            // FEED
+            Expanded(
+              child: StreamBuilder<QuerySnapshot>(
+                stream: _firestore
+                    .collection('social_posts')
+                    .orderBy('createdAt', descending: true)
+                    .snapshots(),
+                builder: (_, snapshot) {
+                  if (!snapshot.hasData) {
+                    return const Center(
+                        child: CircularProgressIndicator());
+                  }
+
+                  return ListView(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    children: snapshot.data!.docs.map((doc) {
+                      final data =
+                      doc.data() as Map<String, dynamic>;
+
+                      final rawLikes = data['likes'];
+                      final Set<String> likes =
+                      (_localLikes[doc.id] ??
+                          (rawLikes is List
+                              ? Set<String>.from(rawLikes)
+                              : <String>{}))
+                          .toSet();
+
+                      final liked = likes.contains(uid);
+                      final media = data['media'] ?? [];
+                      final profileImg =
+                      (data['profileImage'] ?? '').toString();
+
+                      return Card(
+                        margin: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ListTile(
+                              leading: CircleAvatar(
+                                backgroundImage: profileImg.isNotEmpty
+                                    ? NetworkImage(profileImg)
+                                    : null,
+                                child: profileImg.isEmpty
+                                    ? const Icon(Icons.person)
+                                    : null,
+                              ),
+                              title: Text(
+                                data['userName'] ?? 'User',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold),
+                              ),
+                              subtitle:
+                              Text(_timeAgo(data['createdAt'])),
+                            ),
+
+                            if ((data['text'] ?? '').isNotEmpty)
+                              Padding(
+                                padding:
+                                const EdgeInsets.symmetric(horizontal: 14),
+                                child: Text(data['text']),
+                              ),
+
+                            if (media.isNotEmpty)
+                              GestureDetector(
+                                onTap: () =>
+                                    _openImage(media[0]['url']),
+                                child: Image.network(
+                                  media[0]['url'],
+                                  width: double.infinity,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+
+                            Row(
+                              children: [
+                                IconButton(
+                                  icon: Icon(
+                                    liked
+                                        ? Icons.favorite
+                                        : Icons.favorite_border,
+                                    color:
+                                    liked ? Colors.red : Colors.black,
+                                  ),
+                                  onPressed: () =>
+                                      _toggleLike(doc.id, likes),
+                                ),
+                                Text('${likes.length}'),
+                                IconButton(
+                                  icon: const Icon(
+                                      Icons.comment_outlined),
+                                  onPressed: () =>
+                                      _openComments(doc.id),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Icons.share),
+                                  onPressed: () =>
+                                      _sharePost(data['text'] ?? ''),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      );
+                    }).toList(),
                   );
                 },
-              );
-            },
-          ),
+              ),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }
