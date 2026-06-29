@@ -1,4 +1,4 @@
-# ride_saathi
+# juggad-ride
 
 A new Flutter project.
 
